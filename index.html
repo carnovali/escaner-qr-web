@@ -119,6 +119,12 @@
             if (decodedText === lastScannedCode && (now - lastScanTime) < 2000) {
                 return; 
             }
+
+            // Nueva verificación: Si el código ya existe en la lista, no lo agregamos
+            if (scannedCodes.includes(decodedText)) {
+                console.log(`Código "${decodedText}" ya existe en la lista. No se agregará.`);
+                return;
+            }
             
             playBeep();
             lastScannedCode = decodedText;
@@ -211,7 +217,7 @@
                 content = JSON.stringify(scannedCodes, null, 2);
                 mimeType = "application/json";
             } else if (format === 'csv') {
-                content = "Codigo\n" + scannedCodes.join("\n");
+                content = scannedCodes.join("\n");
                 mimeType = "text/csv";
             } else if (format === 'txt') {
                 content = scannedCodes.join("\n");
@@ -232,7 +238,7 @@
         async function shareWhatsApp() {
             if (scannedCodes.length === 0) return alert("No hay códigos para compartir");
 
-            const textContent = "Lista de Códigos:\n" + scannedCodes.join("\n");
+            const textContent = scannedCodes.join("\n");
 
             // Intentamos enviar como un archivo usando la API Nativa de Compartir de móviles (Web Share API)
             // Esto permite abrir WhatsApp directamente y mandarlo como documento de texto
@@ -274,10 +280,7 @@
                     } else {
                         // Para TXT y CSV, separamos por saltos de línea
                         let lines = content.split(/\r?\n/).filter(line => line.trim() !== '');
-                        // Si es CSV, ignoramos la primera línea si es un encabezado
-                        if (ext === 'csv' && lines[0].toLowerCase().includes('codigo')) {
-                            lines.shift();
-                        }
+
                         imported = lines;
                     }
 
