@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Escáner de Códigos</title>
+    <!-- Incluimos la librería html5-qrcode -->
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <style>
+        :root {
+            --primary: #25D366; /* Verde WhatsApp */
+            --bg: #f0f2f5;
+            --surface: #ffffff;
+            --text: #111b21;
+            --border: #ddd;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: var(--bg); color: var(--text); padding-bottom: 80px; }
+        header { background-color: var(--primary); color: white; padding: 15px; text-align: center; font-size: 1.2rem; font-weight: bold; position: sticky; top: 0; z-index: 100; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        .container { padding: 15px; max-width: 600px; margin: 0 auto; }
+        
+        /* Controles y botones */
+        .card { background: var(--surface); border-radius: 8px; padding: 15px; margin-bottom: 15px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        button { background-color: #007bff; color: white; border: none; padding: 12px 15px; border-radius: 6px; font-size: 1rem; cursor: pointer; margin: 5px 0; width: 100%; font-weight: 600; }
+        button:active { opacity: 0.8; }
+        .btn-stop { background-color: #dc3545; display: none; }
+        .btn-wa { background-color: var(--primary); }
+        .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        
+        /* Lector */
+        #reader { width: 100%; border-radius: 8px; overflow: hidden; display: none; }
+        
+        /* Lista */
+        .list-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+        ul { list-style: none; max-height: 250px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }
+        li { padding: 12px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; background: var(--surface); word-break: break-all; }
+        li:last-child { border-bottom: none; }
+        .delete-btn { color: #dc3545; font-weight: bold; cursor: pointer; padding: 0 10px; font-size: 1.2rem; }
+        
+        /* Inputs */
+        input[type="file"] { width: 100%; padding: 10px 0; }
+        
+        .empty-state { text-align: center; color: #666; padding: 20px; font-style: italic; }
+    </style>
+</head>
+<body>
+
+    <header>Scanner Pro</header>
+
+    <div class="container">
+        
+        <!-- Sección de Cámara -->
+        <div class="card">
+            <button id="btn-start" onclick="startScanner()">Abrir Cámara y Escanear</button>
+            <button id="btn-stop" class="btn-stop" onclick="stopScanner()">Detener Cámara</button>
+            <div id="reader"></div>
+        </div>
+
+        <!-- Lista de códigos -->
+        <div class="card">
+            <div class="list-header">
+                <h3>Códigos (<span id="counter">0</span>)</h3>
+                <button onclick="clearList()" style="width: auto; padding: 5px 10px; font-size: 0.9rem; background: #6c757d;">Limpiar</button>
+            </div>
+            <ul id="code-list">
+                <div class="empty-state">Aún no hay códigos escaneados</div>
+            </ul>
+        </div>
+
+        <!-- Acciones de Exportar y Compartir -->
+        <div class="card">
+            <h3>Exportar y Compartir</h3>
+            <button class="btn-wa" onclick="shareWhatsApp()">📲 Enviar por WhatsApp</button>
+            <div class="grid-3" style="margin-top: 10px;">
+                <button onclick="exportData('csv')">CSV</button>
+                <button onclick="exportData('txt')">TXT</button>
+                <button onclick="exportData('json')">JSON</button>
+            </div>
+        </div>
+
+        <!-- Sección de Importar -->
+        <div class="card">
+            <h3>Importar Archivo</h3>
+            <p style="font-size: 0.85rem; color: #666; margin-bottom: 10px;">Formatos soportados: .txt, .csv, .json</p>
+            <input type="file" id="file-input" accept=".txt,.csv,.json" onchange="importData(event)">
+        </div>
+
+    </div>
+
+    <script>
+        let scannedCodes = [];
+        let html5QrCode;
+        let lastScannedCode = "";
+        let lastScanTime = 0;
+
+        // --- FUNCIONES DE AUDIO ---
+        // Genera un pitido (beep) usando Web Audio API para confirmar lectura
+        function playBeep() {
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.type = "sine";
+                osc.frequency.value = 800; // Frecuencia del beep
+                gain.gain.setValueAtTime(0, ctx.currentTime);
+                gain.gain.linearRampToValueAtTime(1, ctx.currentTime + 0.05);
+                gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.15);
+                osc.start(ctx.currentTime);
+                osc.stop(ctx.currentTime + 0.2);
+            } catch (e) { console.log("Audio no soportado"); }
+        }
+
+        // --- FUNCIONES DEL ESCÁNER ---
+        function onScanSuccess(decodedText, decodedResult) {
+            const now = Date.now();
+            // Prevenir escaneo múltiple idéntico instantáneo (cooldown de 2 segundos para el mismo código)
+            if (decodedText === lastScannedCode && (now - lastScanTime) < 2000) {
+                return; 
+            }
+            
+            playBeep();
+            lastScannedCode = decodedText;
+            lastScanTime = now;
+            
+            scannedCodes.push(decodedText);
+            updateUI();
+            
+            // Hacer scroll hacia abajo en la lista para ver el último escaneado
+            const listEl = document.getElementById('code-list');
+            listEl.scrollTop = listEl.scrollHeight;
+        }
+
+        async function startScanner() {
+            document.getElementById('reader').style.display = 'block';
+            document.getElementById('btn-start').style.display = 'none';
+            document.getElementById('btn-stop').style.display = 'block';
+
+            html5QrCode = new Html5Qrcode("reader");
+            const config = { 
+                fps: 10, 
+                qrbox: { width: 250, height: 150 }, // Rectangular optimizado para códigos de barras
+                aspectRatio: 1.0 
+            };
+
+            try {
+                await html5QrCode.start({ facingMode: "environment" }, config, onScanSuccess);
+            } catch (err) {
+                alert("Error al iniciar la cámara. Asegúrate de dar permisos y usar HTTPS.");
+                stopScanner();
+            }
+        }
+
+        async function stopScanner() {
+            if (html5QrCode) {
+                try {
+                    await html5QrCode.stop();
+                    html5QrCode.clear();
+                } catch (error) { console.log(error); }
+            }
+            document.getElementById('reader').style.display = 'none';
+            document.getElementById('btn-start').style.display = 'block';
+            document.getElementById('btn-stop').style.display = 'none';
+        }
+
+        // --- GESTIÓN DE LA LISTA ---
+        function updateUI() {
+            const listEl = document.getElementById('code-list');
+            document.getElementById('counter').innerText = scannedCodes.length;
+            
+            if (scannedCodes.length === 0) {
+                listEl.innerHTML = '<div class="empty-state">Aún no hay códigos escaneados</div>';
+                return;
+            }
+
+            listEl.innerHTML = '';
+            scannedCodes.forEach((code, index) => {
+                const li = document.createElement('li');
+                li.innerText = code;
+                
+                const deleteBtn = document.createElement('span');
+                deleteBtn.innerText = "×";
+                deleteBtn.className = "delete-btn";
+                deleteBtn.onclick = () => {
+                    scannedCodes.splice(index, 1);
+                    updateUI();
+                };
+                
+                li.appendChild(deleteBtn);
+                listEl.appendChild(li);
+            });
+        }
+
+        function clearList() {
+            if(confirm("¿Seguro que deseas vaciar la lista?")) {
+                scannedCodes = [];
+                updateUI();
+            }
+        }
+
+        // --- EXPORTAR Y COMPARTIR ---
+        function exportData(format) {
+            if (scannedCodes.length === 0) return alert("No hay códigos para exportar");
+
+            let content = "";
+            let mimeType = "";
+            let extension = format;
+
+            if (format === 'json') {
+                content = JSON.stringify(scannedCodes, null, 2);
+                mimeType = "application/json";
+            } else if (format === 'csv') {
+                content = "Codigo\n" + scannedCodes.join("\n");
+                mimeType = "text/csv";
+            } else if (format === 'txt') {
+                content = scannedCodes.join("\n");
+                mimeType = "text/plain";
+            }
+
+            const blob = new Blob([content], { type: mimeType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `codigos_escaneados.${extension}`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        async function shareWhatsApp() {
+            if (scannedCodes.length === 0) return alert("No hay códigos para compartir");
+
+            const textContent = "Lista de Códigos:\n" + scannedCodes.join("\n");
+
+            // Intentamos enviar como un archivo usando la API Nativa de Compartir de móviles (Web Share API)
+            // Esto permite abrir WhatsApp directamente y mandarlo como documento de texto
+            const file = new File([textContent], "codigos.txt", { type: "text/plain" });
+            
+            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                try {
+                    await navigator.share({
+                        title: 'Códigos Escaneados',
+                        text: 'Adjunto la lista de códigos escaneados',
+                        files: [file]
+                    });
+                    return; // Si funcionó, terminamos aquí
+                } catch (err) {
+                    console.log("El usuario canceló o falló el envío de archivo. Usando fallback...");
+                }
+            }
+            
+            // Fallback (Alternativa): Generar link de WhatsApp Web / App solo con el texto
+            const whatsappUrl = `<https://wa.me/?text=${encodeURIComponent(textContent)}>`;
+            window.open(whatsappUrl, '_blank');
+        }
+
+        // --- IMPORTAR ARCHIVOS ---
+        function importData(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const content = e.target.result;
+                const ext = file.name.split('.').pop().toLowerCase();
+                let imported = [];
+
+                try {
+                    if (ext === 'json') {
+                        const parsed = JSON.parse(content);
+                        if(Array.isArray(parsed)) imported = parsed;
+                    } else {
+                        // Para TXT y CSV, separamos por saltos de línea
+                        let lines = content.split(/\r?\n/).filter(line => line.trim() !== '');
+                        // Si es CSV, ignoramos la primera línea si es un encabezado
+                        if (ext === 'csv' && lines[0].toLowerCase().includes('codigo')) {
+                            lines.shift();
+                        }
+                        imported = lines;
+                    }
+
+                    if (imported.length > 0) {
+                        scannedCodes = scannedCodes.concat(imported);
+                        updateUI();
+                        alert(`Se importaron ${imported.length} códigos con éxito.`);
+                    } else {
+                        alert("El archivo estaba vacío o no tenía el formato esperado.");
+                    }
+                } catch (error) {
+                    alert("Error al leer el archivo. Revisa que el formato sea correcto.");
+                }
+                
+                // Limpiamos el input para permitir importar el mismo archivo de nuevo si se desea
+                event.target.value = ""; 
+            };
+            reader.readAsText(file);
+        }
+    </script>
+</body>
+</html>
